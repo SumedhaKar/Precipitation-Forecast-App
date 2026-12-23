@@ -196,10 +196,27 @@ the two functions read, it holds no credential, and the publisher still
 decides nothing from a fetched body except the one file it has no other way to
 read.
 
-**Three tests were already failing before any of this, and still are.** The
-three browser checks that expect "Today" and "Tomorrow" among the day pills
-are driven against a run frozen to 12 November 2026 with the reader's real
-clock, so those two words stopped being true some weeks after the submission.
-It is a fault in the test and not in the page, and it is left alone here
-because fixing it is a change to the display rules of SPEC 11.40 and this work
-is about where files live.
+**Three tests were failing before any of this, and are fixed rather than
+deleted.** The three browser checks of the day pills ended with `assert
+"Today" in tops and "Tomorrow" in tops`, which is true only for a reader whose
+own date falls inside the run's five days. They are driven against a run
+frozen to 12 November 2026 with the machine's real clock, so the assertion
+stopped being true on about 14 November, two days after it was written. The
+page was never wrong; the test was asserting what day it was.
+
+Deleting the assertion was the cheap answer and was not taken: the rule it was
+reaching for -- "Today", "Tomorrow", or the weekday -- is a real rule and a
+reader notices when it breaks. What was wrong was *where* it was asserted. The
+measurement now reports the IST date it was taken on, read inside the page so
+the existing clock shim moves it too, and the assertion became the whole rule:
+all five names and all five dates, derived from the run's own day records and
+that date. The "Today" and "Tomorrow" branches cannot be reached by a reader
+outside the run's five days at all, so the two clock readings that set the
+date deliberately are what cover them, and the test says so instead of leaving
+it to be noticed.
+
+Both halves were then shown to bite, by putting each of the two dates one day
+out in turn. Moving the reader's date failed the clock readings and left the
+three sizes passing; moving the day's own date failed the three sizes. Neither
+sabotage failed both, which is exactly the division of labour the fix claims.
+**A test that passes is not evidence until it has been made to fail.**

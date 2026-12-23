@@ -37,7 +37,7 @@ import numpy as np
 import pytest
 
 from pipeline import config as cfg
-from pipeline import publish
+from pipeline import publish, run_live
 from pipeline.publish import FakeStore
 
 from test_publish import N_DAYS, small_grid, write_run
@@ -4517,6 +4517,14 @@ const LOOK = `(async () => {
       e.querySelector('.pillunder')
         ? e.querySelector('.pillunder').textContent : null,
       /(^| )on( |$)/.test(e.className)]),
+    // SPEC 11.38. What a day is called -- "Today", "Tomorrow" or its
+    // weekday -- depends on the reader's own IST date and on nothing else,
+    // so the measurement has to carry the date it was taken on or the test
+    // can only guess. Read with the same fixed +05:30 the page uses, and
+    // taken inside the page, so the clock shim of the two clock readings
+    // moves this too.
+    istDate: new Date(Date.now() + 5.5 * 3_600_000)
+      .toISOString().slice(0, 10),
     amountPills: [...document.querySelectorAll('.amounts .radios button')]
       .map((e) => [e.querySelector('.pilltop')
         ? e.querySelector('.pilltop').textContent : null,
@@ -7607,6 +7615,38 @@ def test_at_least_250_pixels_of_the_map_is_on_the_screen_at_390_by_664(
 
 # ---------------------------------------- SPEC 11.39: the day pills
 
+PILL_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+PILL_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def day_pill_words(ist_date: str) -> list[tuple[str, str]]:
+    """What the five pills must read, for a reader whose IST date is this.
+
+    SPEC 11.38 and 11.39: the name is "Today" when the day's own IST date is
+    the reader's, "Tomorrow" when it is the day after, and the day's weekday
+    otherwise; the date underneath is the day and the month.
+
+    The rule is written out here rather than imported from `web/src/days.js`,
+    for the reason `expected_sentence` above is: a test that asked the page's
+    own function would pass whatever that function did. It is driven from the
+    run's own day records, which is the same `day_records` the fixture
+    publishes, so the dates are the run's and not this test's.
+    """
+    today = dt.date.fromisoformat(ist_date)
+    wanted = []
+    for day in run_live.day_records(RUN[:8]):
+        ymd = dt.date.fromisoformat(str(day["from_ist"])[:10])
+        if ymd == today:
+            top = "Today"
+        elif ymd == today + dt.timedelta(days=1):
+            top = "Tomorrow"
+        else:
+            top = PILL_WEEKDAYS[ymd.weekday()]
+        wanted.append((top, f"{ymd.day} {PILL_MONTHS[ymd.month - 1]}"))
+    return wanted
+
+
 @needs_node
 @pytest.mark.parametrize("size", ["390x664", "320x568", "1440x900"])
 def test_the_day_pills_are_two_lines_and_all_five_are_there(viewport, size):
@@ -7625,11 +7665,32 @@ def test_the_day_pills_are_two_lines_and_all_five_are_there(viewport, size):
         assert top, pills
         assert re.fullmatch(r"\d{1,2} [A-Z][a-z]{2}", under), pills
     tops = [top for top, _, _ in pills]
-    # The reader's own date names two of the five, by the rule of 11.38.
-    assert "Today" in tops and "Tomorrow" in tops, tops
     for top in tops:
         assert (top in ("Today", "Tomorrow")
                 or re.fullmatch(r"[A-Z][a-z]{2}", top)), tops
+
+    # SPEC 11.38. Which of the five are named by the reader's own date, and
+    # which by their weekday, is a fact about the reader's clock. So it is
+    # checked against the IST date the browser measured in, and all five
+    # names and all five dates are checked, not just the two words.
+    #
+    # Until 23 December 2026 this line read `assert "Today" in tops and
+    # "Tomorrow" in tops`. That is true only for a reader whose own date is
+    # inside the run's five days, and the run these measurements are taken
+    # against is frozen to 12 November 2026, so it stopped being true two
+    # days after it was written and the three sizes had been failing ever
+    # since. The rule itself was never wrong, and the page was never wrong:
+    # the test was asserting the reader's calendar.
+    assert [(top, under) for top, under, _ in pills] == day_pill_words(
+        seen["istDate"]), (pills, seen["istDate"])
+    # What this cannot reach, said plainly: on a day when the reader's own
+    # date is outside the run's five, every pill is named by its weekday and
+    # the "Today" and "Tomorrow" branches are never taken here. They are
+    # taken in the two clock readings below, where the date is set rather
+    # than waited for. Both halves were shown to bite on 23 December 2026, by
+    # putting each of the two dates one day out in turn: moving the reader's
+    # date failed the clock readings and moving the day's own date failed
+    # these three sizes.
     # Exactly one is chosen, and the fill is what says so.
     assert sum(1 for _, _, on in pills if on) == 1, pills
     # The five share the row rather than running off it.
@@ -8045,11 +8106,22 @@ def test_the_starts_tomorrow_note_is_drawn_only_when_it_is_true(exports,
     clock = viewport.get("clock")
     assert clock, "the two clock readings were not taken"
 
+    first_day = str(run_live.day_records(RUN[:8])[0]["from_ist"])[:10]
+
     now = clock["today"]
+    # The shim moved the page's own clock, which is the thing these two
+    # readings rest on: assert it rather than infer it from the pill.
+    assert now["istDate"] == first_day, now["istDate"]
     assert now["dayPills"][0][0] == "Today", now["dayPills"]
     assert now["startsNote"] is None, now["startsNote"]
+    assert now["dayPills"] == [[top, under, on] for (top, under), (_, _, on)
+                               in zip(day_pill_words(now["istDate"]),
+                                      now["dayPills"])], now["dayPills"]
 
     before = clock["tomorrow"]
+    assert before["istDate"] == str(
+        dt.date.fromisoformat(first_day) - dt.timedelta(days=1)), (
+        before["istDate"])
     assert before["dayPills"][0][0] == "Tomorrow", before["dayPills"]
     assert before["startsNote"] is not None, "the note was not drawn"
     assert before["startsNote"].strip() == said, before["startsNote"]

@@ -7459,14 +7459,45 @@ file, so the fixed structure of `CLAUDE.md` is unchanged.
 | both functions answer through a ten-minute cache and still set their own 60 s | 8.19 |
 
 The suite was **563 tests from 450 test functions in 11 files** before this
-section and is **605 from 485 in 11** after it. Three of the 563 were already
-failing before any of this was written, and still are: the three browser
-checks of 11.40 that expect "Today" and "Tomorrow" among the day pills. The
-run they are driven against is frozen to 12 November 2026 and the reader's
-clock is the real one, so those two words stopped being true some weeks after
-the submission. That is a fault in the test, not in the page, and it is not
-fixed here because fixing it is a change to 11.40 and this section is about
-where files live.
+section and is **605 from 485 in 11** after it, all 605 passing.
+
+Three of the 563 were failing before any of this was written, for a reason
+that has nothing to do with where files live, and are fixed below.
+
+### 11.43 The day pills: a test that was asserting the reader's calendar
+
+`test_the_day_pills_are_two_lines_and_all_five_are_there`, at 390x664,
+320x568 and 1440x900, ended with
+
+```python
+assert "Today" in tops and "Tomorrow" in tops, tops
+```
+
+which is true only for a reader whose own IST date falls inside the run's five
+days. The browser checks are driven against run `20261112T00Z`, frozen on
+12 November 2026, with the machine's real clock, so the assertion stopped
+being true on about 14 November 2026 -- two days after it was written -- and
+the three sizes have failed on every run since. **The rule was never wrong and
+the page was never wrong.** The test was asserting what day it was.
+
+The rule it was reaching for is 11.38's, and it is a statement about three
+dates: the day's own IST date, the reader's IST date, and nothing else. So
+
+| | |
+|---|---|
+| The measurement now carries its own date | `LOOK` returns `istDate`, the IST date the page was read on, taken inside the page with the same fixed +05:30 `web/src/days.js` uses. Taken inside the page, so the clock shim of 11.41 moves it too, and there is no window between measuring and asserting for midnight IST to fall in |
+| The assertion is the whole rule | all five names **and** all five dates, against `day_pill_words(ist_date)`: "Today" when the day's IST date is the reader's, "Tomorrow" when it is the day after, the day's weekday otherwise, with the day and month underneath. It is written out in Python rather than imported from `days.js`, for the reason `expected_sentence` is -- a test that asked the page's own function would pass whatever that function did -- and it is driven from the run's own `day_records`, so the dates are the run's |
+| What it cannot reach is said in the test | on a day when the reader is outside the run's five days, every pill is named by its weekday and the "Today" and "Tomorrow" branches are never taken. **The two clock readings of 11.41 are what take them**, by setting the date rather than waiting for it, and they now assert `istDate` as well, so the shim's effect is asserted rather than inferred from the pill it produced |
+
+Both halves were shown to bite on 23 December 2026, by putting each of the two
+dates one day out in turn: moving the **reader's** date failed the clock
+readings and left these three passing, because a reader far from the run names
+every pill by its weekday either way; moving the **day's own** date failed all
+three sizes. Neither sabotage failed both, which is the clearest statement of
+what each half covers.
+
+Nothing in the page changed. This is a test that now holds its rule on any
+day of any year instead of during one week of November 2026.
 
 ### The dry run, 23 December 2026
 
