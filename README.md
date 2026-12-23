@@ -114,7 +114,7 @@ geocoder, so a reader's browser talks only to this site and to the store.
 
 ## Checks
 
-`python -m pytest` runs 605 tests from 485 test functions in 11 files. They
+`python -m pytest` runs 608 tests from 488 test functions in 11 files. They
 need no network, no token and no data: the API tests build a small run,
 publish it through a fake store into a temporary directory, serve it on
 127.0.0.1 and call the real functions against it, and the page's own pure
