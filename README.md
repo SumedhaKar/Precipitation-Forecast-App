@@ -21,6 +21,15 @@ confident.
 | the track record | <https://precipitation-forecast-app.vercel.app/report-card> |
 | how it was checked | <https://precipitation-forecast-app.vercel.app/how-we-checked> |
 
+> **23 December 2026.** The forecast files moved from the Vercel Blob store to
+> GitHub Pages, because the Blob store was suspended for exceeding the free
+> plan's limit of 2,000 operations in 30 days — a publish wrote 60 of them.
+> The page, the two API functions and every number on the site are unchanged
+> and still on Vercel; only where the files are served from changed, and the
+> fifteen count files became one. What it changes for a reader, what it costs,
+> and what was measured rather than assumed are in `SPEC.md` under
+> "Post-submission, 23 December 2026", and why, in `DECISIONS.md`.
+
 ## How to use it
 
 1. Search your city, or just tap the map.
@@ -80,12 +89,14 @@ in each square, masks everything outside the India land mask, and runs its
 own checks (every count in 0 to 51, counts monotone across the thresholds,
 every published square inside the mask) before anything is published.
 
-**Publishing.** The run is uploaded to a Vercel Blob store, every file first
-and `manifest.json` last, so a reader can never meet half a run: until the
-manifest moves, the site goes on serving the previous one. A marker file per
-published run records what is live. The site shows the age of what it is
-showing, and says the forecast is old once it passes 36 hours. An incomplete
-run is never published.
+**Publishing.** The run is staged into one folder, every file first and
+`manifest.json` last, and that folder is deployed to GitHub Pages in one step,
+so a reader can never meet half a run. A marker file per published run records
+what is live, and `published/index.json` is the list of what the site serves —
+the newest three runs, so a reader handed a slightly old manifest still finds
+the run it names. The site shows the age of what it is showing, and says the
+forecast is old once it passes 36 hours. An incomplete run is never
+published.
 
 **Verification.** 177 saved runs were scored against NASA IMERG Late V07C,
 remapped onto the forecast grid by area-weighted overlap on a sphere, with
@@ -103,7 +114,7 @@ geocoder, so a reader's browser talks only to this site and to the store.
 
 ## Checks
 
-`python -m pytest` runs 563 tests from 450 test functions in 11 files. They
+`python -m pytest` runs 605 tests from 485 test functions in 11 files. They
 need no network, no token and no data: the API tests build a small run,
 publish it through a fake store into a temporary directory, serve it on
 127.0.0.1 and call the real functions against it, and the page's own pure
@@ -138,7 +149,10 @@ tritanopia and achromatopsia in Chrome's vision-deficiency emulation.
 ## Updates and freshness
 
 The forecast workflow, `.github/workflows/forecast.yml`, asks GitHub's
-scheduler for 23 attempts a day between 06:17 and 22:23 UTC. In this build
+scheduler for 4 attempts a day between 07:05 and 13:05 UTC, which with the
+outside scheduler below is eight starts a day across the window the new run
+arrives in. It asked for 23 between 06:17 and 22:23 UTC until 23 December
+2026. In this build
 the schedule fired late and unreliably: of the 14 workflow runs in the
 Actions history, 5 were scheduled and 9 were started by a dispatch, and
 **all three runs published so far were published by a dispatch — the
@@ -273,16 +287,17 @@ cd web; npm run dev
 ```
 
 One live run, end to end, on this laptop. The first command builds the run
-into `data/live/`; the second publishes it, and needs the Blob write token,
-which lives in exactly one place — a GitHub Actions secret — so this step is
-normally left to the workflow:
+into `data/live/`; the second builds the files into `site/`, which the
+workflow then deploys to GitHub Pages. Neither needs a token. `--dry-run`
+stages `site/` and reports what is in it without publishing anything, which
+is the safe way to run the second one by hand:
 
 ```powershell
 python -m pipeline.run_live
 python -m pipeline.publish
 ```
 
-What the store says is published, with no token at all:
+What the site says is published, with no token at all:
 
 ```powershell
 python -m pipeline.publish remote-run-id

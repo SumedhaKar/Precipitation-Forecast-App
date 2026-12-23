@@ -186,9 +186,11 @@ function squarePolygon(lat, lon) {
  *
  * 255 means "outside India" (SPEC 8.4), and such a square gets no feature at
  * all, so "outside India is transparent" is a property of the data rather
- * than a colour that could be got wrong. Any one counts file carries the mask
- * as well as its values, which is why india.u8 is never fetched; a test
- * checks all fifteen agree about it.
+ * than a colour that could be got wrong. Any one of the fifteen maps carries
+ * the mask as well as its values, which is why india.u8 is never fetched; a
+ * test checks all fifteen agree about it. Since 23 December 2026 the fifteen
+ * arrive as slices of one counts.u8 (SPEC 8.15), which changes nothing here:
+ * each is still one byte a square, in the same order.
  */
 export function buildSquares(counts, grid) {
   const nLat = grid.n_lat;

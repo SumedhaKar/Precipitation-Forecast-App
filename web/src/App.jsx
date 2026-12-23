@@ -385,44 +385,70 @@ export default function App({ health, healthError, onGo }) {
   // The number of the most recent request for a square's numbers (11.30).
   const asked = useRef(0);
 
-  // All fifteen counts files, in parallel, straight from the store: 14,441
-  // bytes on the wire measured on the real run (SPEC 11.13). After this,
+  // All fifteen count maps in one file, counts.u8, fetched once straight from
+  // the site and sliced here (SPEC 8.15). It was fifteen separate requests
+  // until 23 December 2026; it is the same 234,135 bytes of the same maps in
+  // the same row-major order, in one request instead of fifteen. After this,
   // changing day or threshold costs no network at all.
+  //
+  // Nothing about the layout is assumed. The number of maps, the bytes in
+  // one map and the order the maps are in all come from the manifest by way
+  // of api/health, and each is checked against what this page is about to
+  // do with it: a run that published a different shape would stop here and
+  // say so rather than paint the wrong squares in the right colours.
   useEffect(() => {
     if (!health || !health.source) return undefined;
-    const { base_url: base, paths, counts_files: files } = health.source;
-    if (!base || !paths || !files) {
+    const { base_url: base, paths, counts_bundle: layout } = health.source;
+    if (!base || !paths || !paths.counts_bundle || !layout) {
       setCountsError('api/health did not say where the store is');
       return undefined;
     }
     let alive = true;
-    const wanted = [];
-    for (const amount of THRESHOLDS) {
-      for (let lead = 1; lead <= health.days.length; lead += 1) {
-        wanted.push({
-          key: countKey(amount, lead),
-          file: `ge${amount}mm_day${lead}.u8`,
-        });
+    const days = health.days.length;
+    const perMap = health.source.grid.n_lat * health.source.grid.n_lon;
+
+    const load = async () => {
+      if (layout.map_bytes !== perMap) {
+        throw new Error(`${layout.file} says a map is ${layout.map_bytes} `
+          + `bytes, but the grid is ${perMap}`);
       }
-    }
-    Promise.all(wanted.map(async (want) => {
-      if (!files.includes(want.file)) {
-        throw new Error(`the run does not publish ${want.file}`);
-      }
-      const response = await fetch(`${base}/${paths.counts}/${want.file}`);
+      const response = await fetch(`${base}/${paths.counts_bundle}`);
       if (!response.ok) {
         throw new Error(`the store answered ${response.status} for `
-          + want.file);
+          + `${layout.file}`);
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
-      const expected = health.source.grid.n_lat * health.source.grid.n_lon;
-      if (bytes.length !== expected) {
-        throw new Error(`${want.file} is ${bytes.length} bytes, not `
-          + `${expected}`);
+      const wanted = THRESHOLDS.length * days * perMap;
+      if (bytes.length !== wanted) {
+        throw new Error(`${layout.file} is ${bytes.length} bytes, not `
+          + `${wanted}`);
       }
-      return [want.key, bytes];
-    }))
-      .then((pairs) => alive && setCounts(Object.fromEntries(pairs)))
+      const maps = {};
+      THRESHOLDS.forEach((amount, k) => {
+        for (let lead = 1; lead <= days; lead += 1) {
+          // Threshold first, then lead day, which is the rule the manifest
+          // publishes. The name at that position is checked rather than
+          // trusted, so the page and the publisher cannot drift apart about
+          // which map is where.
+          const at = k * days + lead - 1;
+          const name = `ge${amount}mm_day${lead}.u8`;
+          if (layout.order[at] !== name) {
+            throw new Error(`${layout.file} puts ${layout.order[at]} where `
+              + `${name} was expected`);
+          }
+          const from = at * perMap;
+          const map = bytes.subarray(from, from + perMap);
+          if (map.length !== perMap) {
+            throw new Error(`${name} is ${map.length} bytes, not ${perMap}`);
+          }
+          maps[countKey(amount, lead)] = map;
+        }
+      });
+      return maps;
+    };
+
+    load()
+      .then((maps) => alive && setCounts(maps))
       .catch((error) => alive && setCountsError(error.message));
     return () => { alive = false; };
   }, [health]);

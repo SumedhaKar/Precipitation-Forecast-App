@@ -1,43 +1,61 @@
 # The live forecast: fetch one 00 UTC AIFS ENS run, check it, publish it.
-# SPEC 8.8. There is no backfill here: Pile A and Pile B run on the laptop.
+# SPEC 8.8, amended by SPEC 8.20 on 23 December 2026.
 #
-# The write token is on the two steps that talk to the Blob store and on no
-# others. The run_live step cannot see it: ECMWF open data needs no
-# credential, and a step that cannot see the token cannot leak it (SPEC 8.9).
+# Where the forecast files go changed that day, and nothing else did. They
+# used to be uploaded blob by blob to a Vercel Blob store, which was
+# suspended for exceeding the Hobby limit of 2,000 advanced operations in 30
+# days -- about 60 puts a publish was never going to fit in it. They are now
+# staged into site/ by the publisher and deployed to GitHub Pages as one
+# artefact, which has no per-operation limit at all.
+#
+# **There is no write token on any step of this workflow.** Deploying is done
+# with the job's own GITHUB_TOKEN, through `permissions`, and reading what is
+# published is a read of a public URL. BLOB_READ_WRITE_TOKEN appears nowhere
+# in this file; the secret itself can stay in the repository's settings
+# against the day the Blob store is switched back on (SPEC 8.21).
+#
+# The website and both API functions are untouched and stay on Vercel.
 name: forecast
 
 # What started this run, in the list of runs. GitHub's own schedule is one
-# thing and a dispatch is another, and the dispatches come from three places
-# now: the outside scheduler that calls the API every afternoon, a run
-# started by hand from the Actions tab, and a test. Without this they are all
+# thing and a dispatch is another, and the dispatches come from three places:
+# the outside scheduler that calls the API every afternoon, a run started by
+# hand from the Actions tab, and a test. Without this they are all
 # "forecast" and the history cannot be read.
 #
 # The `source` input is optional and defaults to "manual", so the Run
 # workflow button with nothing filled in reads "forecast · manual", and a
 # dispatch of {"ref":"main"} with no inputs at all gets the same default from
 # GitHub. On a scheduled run there are no inputs, so the event name decides.
+# cron-job.org sends {"ref":"main","inputs":{"source":"cron-job.org"}} and
+# needs no change for any of this.
 run-name: >-
   forecast · ${{ github.event_name == 'schedule' && 'GitHub schedule'
   || inputs.source || 'manual' }}
 
 on:
-  # The schedule was held back until someone had watched this job work. The
-  # first manual publish and HC7 both passed on 12 November 2026, so it is
-  # live from that day.
   schedule:
-    # Twelve attempts, 06:17 to 11:47 UTC, which is 11:47 to 17:17 IST.
-    # ECMWF documents the 00 UTC deterministic AIFS at 05:45 UTC and our own
-    # first live run found 20261112T00Z complete at about 07:06 UTC. Minutes
-    # 17 and 47 because scheduled jobs are delayed most at the top of an hour.
-    - cron: '17,47 6-11 * * *'
-    # Eleven more, 12:23 to 22:23 UTC, hourly. On 12 November 2026 not one of
-    # the twelve attempts above ran: the first run of the day appeared at
-    # 17:44 UTC, nearly six hours after the window closed. GitHub does not
-    # promise to run a scheduled workflow at the time asked for, or at all,
-    # so a window that is only five and a half hours wide can be missed
-    # whole. The day is now covered to 22:23 UTC, and every attempt after
-    # the run is published costs one listing check and exits 0.
-    - cron: '23 12-22 * * *'
+    # SPEC 8.20. Four attempts, 07:05 to 13:05 UTC, every two hours, which is
+    # 12:35 to 18:35 India time. With the four cron-job.org dispatches at
+    # 13:15, 14:15, 16:15 and 19:15 IST that is eight starts a day across the
+    # window the 00 UTC run becomes ready in, 12:30 to 19:30 IST, and all but
+    # the first of them are quiet: once the run is published each one costs a
+    # read of one JSON file and exits 0.
+    #
+    # It was 23 attempts a day before this, 06:17 to 22:23 UTC. That was
+    # written when nothing in the day was reliable, and every one of those
+    # attempts now reads the published index over the network. Eight starts,
+    # spread, is what the window actually needs.
+    #
+    # Minute 5 and not minute 0 or 30: GitHub documents that scheduled
+    # workflows are delayed when load is high, and load clusters at the top
+    # and the half of an hour. Minute 5 also keeps every scheduled start at
+    # least 20 minutes away from a cron-job.org start, which matters because
+    # the published index can be up to the ten minutes of Pages'
+    # `max-age=600` out of date (SPEC 8.17): two starts inside ten minutes of
+    # each other could both read the index from before the first one's
+    # deploy, and the second would republish the same forecast.
+    - cron: '5 7,9,11,13 * * *'
   workflow_dispatch:
     inputs:
       source:
@@ -45,18 +63,43 @@ on:
         required: false
         default: 'manual'
         type: string
+      bootstrap:
+        # SPEC 8.17. The publisher refuses to publish when it cannot read
+        # published/index.json, because a failed read is not an empty site:
+        # it could be a broken deploy or a network fault, and publishing over
+        # it would throw away every run that is live. This input is the only
+        # way to say "this site has genuinely never published anything", it
+        # defaults to false, and no schedule and no dispatch from
+        # cron-job.org can set it. It is for the first publish on Pages and
+        # for nothing else.
+        description: 'First publish on a site with no published index'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
+  # The same group as before. Two publishes must never overlap: they would
+  # race to deploy, and the second would carry forward a listing from before
+  # the first. A queued second attempt simply finds nothing new.
   group: live
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: read      # the workflow writes nothing back to the repository
+  pages: write        # deploy the forecast files to GitHub Pages
+  id-token: write     # actions/deploy-pages authenticates with an OIDC token
 
 jobs:
   live:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+
+    # Required by actions/deploy-pages. The URL it reports is the forecast
+    # file store, not the website: the website is the Vercel deployment and
+    # has not moved.
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
 
     steps:
       - name: Checkout
@@ -67,43 +110,60 @@ jobs:
         with:
           python-version: '3.13.4'
 
-      - name: Node 24.22.3
-        uses: actions/setup-node@v7.1.0
-        with:
-          node-version: '24.22.3'
-
       - name: Install Python requirements
         run: python -m pip install --disable-pip-version-check -r requirements.txt
 
-      - name: Install the uploader from its lockfile
-        working-directory: scripts/publish
-        run: npm ci --no-audit --no-fund
-
-      # SPEC 8.6: the Actions disk is empty every run, so the run already
-      # published is read from the store and not from data/live/last_run.json.
-      # A failed list, or a manifest that cannot be fetched or parsed, exits 1
-      # here and stops the job: it is never read as an empty store.
-      - name: Read the published run id from the store
+      # SPEC 8.6 and 8.17: the Actions disk is empty every run, so the run
+      # already published is read from the site and not from
+      # data/live/last_run.json. An index that cannot be read, or is not an
+      # index, exits 1 here and stops the job: it is never read as an empty
+      # site. --bootstrap, from the input above, is the only exception.
+      - name: Read the published run id from the site
         id: store
-        env:
-          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
         run: |
-          run_id="$(python -m pipeline.publish remote-run-id)"
+          run_id="$(python -m pipeline.publish remote-run-id ${BOOTSTRAP})"
           echo "published=${run_id}" >> "$GITHUB_OUTPUT"
           if [ -z "${run_id}" ]; then
-            echo "the store has nothing published yet"
+            echo "the site has nothing published yet"
           else
-            echo "the store publishes ${run_id}"
+            echo "the site publishes ${run_id}"
           fi
+        env:
+          BOOTSTRAP: ${{ inputs.bootstrap && '--bootstrap' || '' }}
 
-      # No token on this step, on purpose.
       - name: Build the run
         run: python -m pipeline.run_live --published "${{ steps.store.outputs.published }}"
 
-      - name: Publish
+      # SPEC 8.16. This writes files into site/ and makes no network call to
+      # any store: the only reads it does are the published index and the
+      # runs being carried forward, both over plain HTTPS with no credential.
+      # With nothing new on the disk it prints "nothing to publish", exits 0,
+      # stages nothing, and the two steps below are skipped, so the site that
+      # is already deployed stays up untouched.
+      - name: Publish into site/
+        id: publish
+        run: |
+          python -m pipeline.publish ${BOOTSTRAP}
+          if [ -f site/manifest.json ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            echo "staged $(find site -type f | wc -l) files, $(du -sb site | cut -f1) bytes"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "nothing was staged, so nothing is deployed and the site stays as it is"
+          fi
         env:
-          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-        run: python -m pipeline.publish
+          BOOTSTRAP: ${{ inputs.bootstrap && '--bootstrap' || '' }}
+
+      - name: Pack site/ as the Pages artefact
+        if: steps.publish.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: site/
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        if: steps.publish.outputs.deploy == 'true'
+        uses: actions/deploy-pages@v5.0.1
 
       - name: Keep the logs, whatever happened
         if: always()
@@ -114,5 +174,7 @@ jobs:
             data/logs/*.log
             data/live/*/manifest.json
             data/live/*/days.json
+            site/manifest.json
+            site/published/index.json
           if-no-files-found: ignore
           retention-days: 14

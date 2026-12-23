@@ -124,7 +124,7 @@ N_LEAD_DAYS = N_DAYS                # 6 steps give 5 daily totals
 # Moved here from pipeline/publish.py on 12 November 2026, for the same
 # reason and in the same way: publish.py keeps the names as aliases.
 
-KEEP_RUNS = 8                       # SPEC 8.7
+KEEP_RUNS = 8                       # SPEC 8.7, the Blob store
 MANIFEST_MAX_AGE = 60               # SPEC 8.4, the documented minimum
 RUN_FILE_MAX_AGE = 2_592_000        # SPEC 8.4, one month
 TILE_DEGREES = 4.0                  # SPEC 8.4
@@ -137,6 +137,34 @@ MANIFEST_NAME = "manifest.json"     # the one blob that is ever rewritten
 MARKERS_PREFIX = "published/"       # SPEC 8.5, one immutable marker a run
 RUNS_PREFIX = "runs/"
 PUBLISH_DIR = DATA / "publish"
+
+# ------------------------------------------- GitHub Pages, SPEC 8.15 to 8.21
+# Added 23 December 2026, when the forecast files moved off the Vercel Blob
+# store and onto GitHub Pages. Nothing above this block changed: BlobStore
+# still reads the same numbers, so switching back is one setting.
+
+STORE_CONFIG = ROOT / "config" / "store.json"   # SPEC 11.5, the one address
+SITE_DIR = ROOT / "site"            # SPEC 8.16, the deploy staging folder
+
+KEEP_RUNS_PAGES = 3                 # SPEC 8.18. Every deploy replaces the
+                                    # whole site, so the runs that are kept
+                                    # are re-fetched and re-staged each time;
+                                    # three is what that is worth paying for.
+
+# SPEC 8.17. The published index, which is what "what is published" reads on
+# Pages. There is no `list` API here, so the site carries its own listing.
+INDEX_NAME = "published/index.json"
+
+# SPEC 8.18. Carrying an old run forward means fetching its files from the
+# live site. A fetch that fails is retried; a run that is still incomplete
+# after that is dropped and logged, and never blocks the new run.
+PAGES_FETCH_RETRIES = 3
+PAGES_FETCH_BACKOFF = 2.0           # seconds, doubled each retry
+PAGES_FETCH_TIMEOUT = 60
+
+# SPEC 8.15. The fifteen count maps travel as one file, in a fixed order:
+# threshold first, then lead day. offset = (k * n_days + day - 1) * map_bytes.
+COUNTS_BUNDLE_NAME = "counts.u8"
 
 
 def tolerance_for(coarsest_quantum: float) -> float:

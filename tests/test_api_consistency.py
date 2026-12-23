@@ -30,13 +30,14 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from pipeline import config as cfg
-from pipeline import publish
+from pipeline import publish, run_live
 from pipeline.publish import FakeStore
 
 from test_publish import N_DAYS, small_grid, write_run
@@ -89,6 +90,17 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):          # noqa: D102 - keep pytest readable
         pass
 
+    # SPEC 8.19. What GitHub Pages sends, measured on 23 December 2026 with
+    # `curl -I` against a live project site: `Cache-Control: max-age=600` and
+    # `Access-Control-Allow-Origin: *` on every file. Both are served here so
+    # that nothing in these tests passes only because a header was absent --
+    # the ten-minute cache in particular, which is ten times the Blob store's
+    # minute and is the one thing about the move a reader can notice.
+    def end_headers(self):
+        self.send_header("Cache-Control", "max-age=600")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
 
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
@@ -119,6 +131,24 @@ def store(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def counts_map(store, threshold, day):
+    """One of the fifteen maps, cut out of counts.u8 by the published rule.
+
+    SPEC 8.15. The fifteen separate counts files became one file on
+    23 December 2026. Every test that used to read a file by name now slices
+    the bundle, and it does it the way the page does: by looking the map's
+    name up in the order the manifest publishes, not by trusting a loop here
+    to be in the same order as a loop there.
+    """
+    manifest = store["manifest"]
+    layout = manifest["counts_bundle"]
+    data = (store["dir"] / manifest["paths"]["counts_bundle"]).read_bytes()
+    assert len(data) == layout["bytes"] == layout["maps"] * layout["map_bytes"]
+    at = layout["order"].index(publish.counts_file_name(threshold, day))
+    per = layout["map_bytes"]
+    return np.frombuffer(data[at * per:(at + 1) * per], dtype=np.uint8)
 
 
 @pytest.fixture()
@@ -315,11 +345,23 @@ def test_an_unreachable_store_is_a_503(store, harness):
     assert reply["status"] == 503
     assert "could not be read" in reply["json"]["error"]
 def test_the_committed_store_config_is_the_fallback():
-    """SPEC 11.5: one committed source of truth, and no credential in it."""
+    """SPEC 11.5 and 8.21: one committed source of truth, no credential in it.
+
+    `store` names which of the two addresses is live, and that is the one the
+    two functions resolve. It was the Blob store until 23 December 2026 and is
+    GitHub Pages since. The test holds the resolution rather than the value,
+    and then holds the value the rule picks.
+    """
     config = json.loads((ROOT / "config" / "store.json").read_text())
-    assert config["base_url"].startswith("https://")
-    assert config["base_url"].endswith(".public.blob.vercel-storage.com")
-    assert not config["base_url"].endswith("/")
+    live = config["base_urls"][config["store"]]
+    assert live == config["base_url"], "base_url must mirror the live address"
+    assert live.startswith("https://")
+    assert not live.endswith("/")
+    assert config["store"] == "pages"
+    assert live == "https://sumedhakar.github.io/Precipitation-Forecast-App"
+    # The store that is not live keeps its address, unused (SPEC 8.21).
+    assert config["base_urls"]["blob"].endswith(
+        ".public.blob.vercel-storage.com")
 
     text = json.dumps(config).lower()
     for forbidden in ("token", "secret", "password", "_rw_"):
@@ -406,16 +448,16 @@ def test_stale_flips_at_thirty_six_hours_and_not_before(store, harness,
 # --------------------------------------------------- the published bytes agree
 
 @needs_node
-def test_the_counts_files_agree_with_what_the_api_returns(store, harness):
-    """The map of G3 will read these bytes; the page reads the API. One run."""
+def test_the_counts_bundle_agrees_with_what_the_api_returns(store, harness):
+    """The map reads these bytes; the page reads the API. One run."""
     from pipeline import config as cfg
     india = store["india"]
     n_lon = india.shape[1]
     lat, lon = india_squares(store)[7]
-    # The counts files are indexed against the grid they were written for,
-    # which here is the small test grid, not the real India box. api/place
-    # reports i and j against the real box, and that is right in production;
-    # this test is about the bytes, so it uses the grid that wrote them.
+    # The bundle is indexed against the grid it was written for, which here is
+    # the small test grid, not the real India box. api/place reports i and j
+    # against the real box, and that is right in production; this test is
+    # about the bytes, so it uses the grid that wrote them.
     i = cfg.INDIA_LATS.index(lat)
     j = cfg.INDIA_LONS.index(lon)
 
@@ -424,9 +466,7 @@ def test_the_counts_files_agree_with_what_the_api_returns(store, harness):
 
     for k, threshold in enumerate((1.0, 10.0, 50.0)):
         for day in range(N_DAYS):
-            name = publish.counts_file_name(threshold, day + 1)
-            data = (store["dir"] / "runs" / RUN / "counts" / name).read_bytes()
-            byte = np.frombuffer(data, dtype=np.uint8)[i * n_lon + j]
+            byte = counts_map(store, threshold, day + 1)[i * n_lon + j]
             key = ("ge1", "ge10", "ge50")[k]
             assert int(byte) == answer["days"][day]["counts"][key]
 
@@ -444,6 +484,13 @@ def test_health_says_where_the_map_should_read_its_bytes(store, harness):
     assert block["paths"] == manifest["paths"]
     assert block["counts_files"] == manifest["counts_files"]
     assert len(block["counts_files"]) == 15, "3 thresholds x 5 days"
+    # SPEC 8.15. api/health names the one file the fifteen maps live in, and
+    # says how to find a map inside it. The page hardcodes none of this.
+    assert block["counts_bundle"] == manifest["counts_bundle"]
+    assert block["counts_bundle"]["file"] == "counts.u8"
+    assert block["counts_bundle"]["order"] == block["counts_files"]
+    assert block["paths"]["counts_bundle"].endswith("/counts.u8")
+    assert "counts" not in block["paths"], "the fifteen files are gone"
     assert block["grid"] == manifest["grid"]
     # The numbers the map indexes with come from the run, not from the page.
     for key in ("n_lat", "n_lon", "not_india", "grid_step_degrees"):
@@ -596,11 +643,8 @@ def test_the_map_byte_matches_the_api_for_every_square_and_combination(
     """
     from pipeline import config as cfg
     n_lon = store["india"].shape[1]
-    counts_dir = store["dir"] / "runs" / RUN / "counts"
     loaded = {
-        (threshold, day): np.frombuffer(
-            (counts_dir / publish.counts_file_name(threshold, day)).read_bytes(),
-            dtype=np.uint8)
+        (threshold, day): counts_map(store, threshold, day)
         for threshold in (1.0, 10.0, 50.0) for day in range(1, N_DAYS + 1)
     }
 
@@ -625,8 +669,8 @@ def test_the_map_byte_matches_the_api_for_every_square_and_combination(
     assert checked == 30 * 15, checked
 
 
-def test_the_mask_is_identical_in_every_counts_file(store):
-    """SPEC 11.16: one counts file gives the mask, so india.u8 is not fetched."""
+def test_the_mask_is_identical_in_every_counts_map(store):
+    """SPEC 11.16: one map gives the mask, so india.u8 is not fetched."""
     run_dir = store["dir"] / "runs" / RUN
     mask = np.frombuffer((run_dir / "india.u8").read_bytes(), dtype=np.uint8)
     expected = (mask == 1)
@@ -635,11 +679,61 @@ def test_the_mask_is_identical_in_every_counts_file(store):
     for threshold in (1.0, 10.0, 50.0):
         for day in range(1, N_DAYS + 1):
             name = publish.counts_file_name(threshold, day)
-            data = np.frombuffer((run_dir / "counts" / name).read_bytes(),
-                                 dtype=np.uint8)
+            data = counts_map(store, threshold, day)
             assert data.shape == mask.shape
             assert ((data != 255) == expected).all(), name
             assert (data[expected] <= 51).all(), name
+
+
+def test_the_bundle_is_one_request_and_slices_as_the_page_slices_it(store):
+    """SPEC 8.15, over HTTP, exactly as the browser does it.
+
+    One `fetch` of one pathname, then fifteen `subarray` slices at the
+    offsets the manifest's own rule gives. Nothing here reads a file by name.
+    """
+    manifest = store["manifest"]
+    layout = manifest["counts_bundle"]
+    url = f"{store['base']}/{manifest['paths']['counts_bundle']}"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        assert response.status == 200
+        # The headers GitHub Pages sends (SPEC 8.19), which are what let the
+        # page read this from another origin and cache it for ten minutes.
+        assert response.headers["Access-Control-Allow-Origin"] == "*"
+        assert response.headers["Cache-Control"] == "max-age=600"
+        data = response.read()
+
+    per = layout["map_bytes"]
+    assert len(data) == layout["bytes"] == 15 * per
+    n_days = layout["n_days"]
+    seen = 0
+    for k, threshold in enumerate(layout["thresholds_mm"]):
+        for day in range(1, n_days + 1):
+            at = (k * n_days + day - 1) * per
+            assert layout["order"][k * n_days + day - 1] == (
+                publish.counts_file_name(threshold, day))
+            assert data[at:at + per] == bytes(counts_map(store, threshold, day))
+            seen += 1
+    assert seen == 15
+
+
+def test_both_functions_answer_through_a_ten_minute_cache(store, harness):
+    """SPEC 8.19. Pages caches for 600 s; the functions set their own 60 s.
+
+    The store's `Cache-Control` is the store's business and the function's is
+    the function's: the one a reader's browser obeys for `/api/health` is the
+    60 seconds of SPEC 11.6, whatever the file behind it says. What the ten
+    minutes does change is honest and is written down -- api/health can name
+    a run up to ten minutes after a newer one was deployed -- and the three
+    runs kept on the site are what make that safe (SPEC 8.18).
+    """
+    lat, lon = india_squares(store)[0]
+    for function, query in (("health", ""),
+                            ("place", f"?lat={lat}&lon={lon}")):
+        reply = call(harness, function, query, store["base"])
+        assert reply["status"] == 200, (function, reply["body"])
+        assert reply["json"].get("run_id", store["manifest"]["run_id"])
+        assert reply["cacheControl"] == "public, max-age=60", (
+            function, reply["cacheControl"])
 
 
 # ------------------------------------- SPEC 11.17: the palette and the legend
@@ -4423,6 +4517,14 @@ const LOOK = `(async () => {
       e.querySelector('.pillunder')
         ? e.querySelector('.pillunder').textContent : null,
       /(^| )on( |$)/.test(e.className)]),
+    // SPEC 11.38. What a day is called -- "Today", "Tomorrow" or its
+    // weekday -- depends on the reader's own IST date and on nothing else,
+    // so the measurement has to carry the date it was taken on or the test
+    // can only guess. Read with the same fixed +05:30 the page uses, and
+    // taken inside the page, so the clock shim of the two clock readings
+    // moves this too.
+    istDate: new Date(Date.now() + 5.5 * 3_600_000)
+      .toISOString().slice(0, 10),
     amountPills: [...document.querySelectorAll('.amounts .radios button')]
       .map((e) => [e.querySelector('.pilltop')
         ? e.querySelector('.pilltop').textContent : null,
@@ -5129,10 +5231,9 @@ def viewport(tmp_path_factory):
     # different origin from the page: the real store sends the header that
     # allows it (SPEC 11.13) and this one has to as well, or the browser
     # blocks them and the map never draws.
-    class Open(Quiet):
-        def end_headers(self):
-            self.send_header("Access-Control-Allow-Origin", "*")
-            super().end_headers()
+    # Quiet already sends what GitHub Pages sends, including the header
+    # that lets the page read another origin at all (SPEC 8.19).
+    Open = Quiet
 
     handler = type("Rooted", (Open,),
                    {"__init__": lambda self, *a, **kw: Open.__init__(
@@ -7514,6 +7615,38 @@ def test_at_least_250_pixels_of_the_map_is_on_the_screen_at_390_by_664(
 
 # ---------------------------------------- SPEC 11.39: the day pills
 
+PILL_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+PILL_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def day_pill_words(ist_date: str) -> list[tuple[str, str]]:
+    """What the five pills must read, for a reader whose IST date is this.
+
+    SPEC 11.38 and 11.39: the name is "Today" when the day's own IST date is
+    the reader's, "Tomorrow" when it is the day after, and the day's weekday
+    otherwise; the date underneath is the day and the month.
+
+    The rule is written out here rather than imported from `web/src/days.js`,
+    for the reason `expected_sentence` above is: a test that asked the page's
+    own function would pass whatever that function did. It is driven from the
+    run's own day records, which is the same `day_records` the fixture
+    publishes, so the dates are the run's and not this test's.
+    """
+    today = dt.date.fromisoformat(ist_date)
+    wanted = []
+    for day in run_live.day_records(RUN[:8]):
+        ymd = dt.date.fromisoformat(str(day["from_ist"])[:10])
+        if ymd == today:
+            top = "Today"
+        elif ymd == today + dt.timedelta(days=1):
+            top = "Tomorrow"
+        else:
+            top = PILL_WEEKDAYS[ymd.weekday()]
+        wanted.append((top, f"{ymd.day} {PILL_MONTHS[ymd.month - 1]}"))
+    return wanted
+
+
 @needs_node
 @pytest.mark.parametrize("size", ["390x664", "320x568", "1440x900"])
 def test_the_day_pills_are_two_lines_and_all_five_are_there(viewport, size):
@@ -7532,11 +7665,32 @@ def test_the_day_pills_are_two_lines_and_all_five_are_there(viewport, size):
         assert top, pills
         assert re.fullmatch(r"\d{1,2} [A-Z][a-z]{2}", under), pills
     tops = [top for top, _, _ in pills]
-    # The reader's own date names two of the five, by the rule of 11.38.
-    assert "Today" in tops and "Tomorrow" in tops, tops
     for top in tops:
         assert (top in ("Today", "Tomorrow")
                 or re.fullmatch(r"[A-Z][a-z]{2}", top)), tops
+
+    # SPEC 11.38. Which of the five are named by the reader's own date, and
+    # which by their weekday, is a fact about the reader's clock. So it is
+    # checked against the IST date the browser measured in, and all five
+    # names and all five dates are checked, not just the two words.
+    #
+    # Until 23 December 2026 this line read `assert "Today" in tops and
+    # "Tomorrow" in tops`. That is true only for a reader whose own date is
+    # inside the run's five days, and the run these measurements are taken
+    # against is frozen to 12 November 2026, so it stopped being true two
+    # days after it was written and the three sizes had been failing ever
+    # since. The rule itself was never wrong, and the page was never wrong:
+    # the test was asserting the reader's calendar.
+    assert [(top, under) for top, under, _ in pills] == day_pill_words(
+        seen["istDate"]), (pills, seen["istDate"])
+    # What this cannot reach, said plainly: on a day when the reader's own
+    # date is outside the run's five, every pill is named by its weekday and
+    # the "Today" and "Tomorrow" branches are never taken here. They are
+    # taken in the two clock readings below, where the date is set rather
+    # than waited for. Both halves were shown to bite on 23 December 2026, by
+    # putting each of the two dates one day out in turn: moving the reader's
+    # date failed the clock readings and moving the day's own date failed
+    # these three sizes.
     # Exactly one is chosen, and the fill is what says so.
     assert sum(1 for _, _, on in pills if on) == 1, pills
     # The five share the row rather than running off it.
@@ -7952,11 +8106,22 @@ def test_the_starts_tomorrow_note_is_drawn_only_when_it_is_true(exports,
     clock = viewport.get("clock")
     assert clock, "the two clock readings were not taken"
 
+    first_day = str(run_live.day_records(RUN[:8])[0]["from_ist"])[:10]
+
     now = clock["today"]
+    # The shim moved the page's own clock, which is the thing these two
+    # readings rest on: assert it rather than infer it from the pill.
+    assert now["istDate"] == first_day, now["istDate"]
     assert now["dayPills"][0][0] == "Today", now["dayPills"]
     assert now["startsNote"] is None, now["startsNote"]
+    assert now["dayPills"] == [[top, under, on] for (top, under), (_, _, on)
+                               in zip(day_pill_words(now["istDate"]),
+                                      now["dayPills"])], now["dayPills"]
 
     before = clock["tomorrow"]
+    assert before["istDate"] == str(
+        dt.date.fromisoformat(first_day) - dt.timedelta(days=1)), (
+        before["istDate"])
     assert before["dayPills"][0][0] == "Tomorrow", before["dayPills"]
     assert before["startsNote"] is not None, "the note was not drawn"
     assert before["startsNote"].strip() == said, before["startsNote"]

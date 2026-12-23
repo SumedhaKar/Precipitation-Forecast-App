@@ -32,7 +32,11 @@ function storeBase() {
   ];
   for (const candidate of candidates) {
     try {
-      const base = JSON.parse(readFileSync(candidate, 'utf8')).base_url;
+      const file = JSON.parse(readFileSync(candidate, 'utf8'));
+      // SPEC 8.21. `store` names which of the two addresses is live -- GitHub
+      // Pages since 23 December 2026, the Vercel Blob store before it -- so
+      // switching back is one word in one file and nothing here changes.
+      const base = (file.base_urls || {})[file.store] || file.base_url;
       if (base) return base.replace(/\/+$/, '');
     } catch {
       // Try the next one.
