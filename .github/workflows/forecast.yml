@@ -16,7 +16,7 @@
 #
 # The website and both API functions are untouched and stay on Vercel.
 #
-# Amended 24 December 2026 (SPEC 8.22): building and deploying are two jobs,
+# Amended 23 December 2026 (SPEC 8.22): building and deploying are two jobs,
 # because actions/deploy-pages cannot see an artefact uploaded moments
 # earlier in the same job.
 name: forecast
@@ -95,7 +95,7 @@ permissions:
   id-token: write     # actions/deploy-pages authenticates with an OIDC token
 
 jobs:
-  # SPEC 8.22, 24 December 2026. Build and deploy are two jobs because run
+  # SPEC 8.22, 23 December 2026. Build and deploy are two jobs because run
   # #190 proved they cannot be one. Everything up to and including the
   # artefact upload is here; deploying it is the job below.
   build:
@@ -183,7 +183,7 @@ jobs:
 
   # SPEC 8.22. Deploying is its own job, and the reason is a measured one.
   #
-  # Run #190 on 24 December 2026 built and staged the run correctly and
+  # Run #190 on 23 December 2026 built and staged the run correctly and
   # uploaded the github-pages artefact, 518 KB, and then
   # actions/deploy-pages@v5.0.1 failed in the same job with 'No artifacts
   # named "github-pages" were found for this workflow run'. The artefact was

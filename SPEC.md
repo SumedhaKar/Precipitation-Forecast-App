@@ -7409,9 +7409,9 @@ has no `list` to find the site with. It is still one file, still committed,
 still no credential, and the publisher still decides nothing from a body it
 fetches except the index it has no other way to read.
 
-### 8.22 Building and deploying are two jobs, 24 December 2026
+### 8.22 Building and deploying are two jobs, 23 December 2026
 
-The first real run on Pages, **#190 on 24 December 2026**, did everything
+The first real run on Pages, **#190 on 23 December 2026**, did everything
 8.16 says and then could not deploy it:
 
 | | |
@@ -7462,7 +7462,7 @@ held rather than remembered:
 
 The file is read as text rather than with a YAML parser: `pyyaml` is not one
 of this project's requirements and adding a dependency to assert one file is
-the wrong trade. Both halves were shown to bite on 24 December 2026 -- putting
+the wrong trade. Both halves were shown to bite on 23 December 2026 -- putting
 the deploy step back into the build job failed the first, and removing
 `actions: read` failed the second.
 

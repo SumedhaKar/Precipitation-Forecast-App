@@ -196,7 +196,7 @@ the two functions read, it holds no credential, and the publisher still
 decides nothing from a fetched body except the one file it has no other way to
 read.
 
-**Building and deploying are two jobs, since 24 December 2026, because the
+**Building and deploying are two jobs, since 23 December 2026, because the
 first real run proved they cannot be one.** Run #190 staged the forecast
 correctly and uploaded the 518 KB artefact, and then `actions/deploy-pages`
 failed in the same job saying no artefact of that name existed. It did exist:

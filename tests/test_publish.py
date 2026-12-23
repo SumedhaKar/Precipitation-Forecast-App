@@ -1643,7 +1643,7 @@ def workflow_jobs() -> dict[str, str]:
 def test_the_workflow_deploys_in_a_job_of_its_own():
     """SPEC 8.22. The fault run #190 found, and the shape that prevents it.
 
-    Run #190, 24 December 2026, built and staged the run correctly and
+    Run #190, 23 December 2026, built and staged the run correctly and
     uploaded the 518 KB github-pages artefact, and then
     `actions/deploy-pages` failed in the same job with "No artifacts named
     "github-pages" were found for this workflow run". The artefact existed;
