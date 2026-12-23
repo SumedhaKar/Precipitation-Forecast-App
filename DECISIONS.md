@@ -91,3 +91,115 @@ site could not work out where to start on the page that already existed:
 a second view of the same data was worth less than making the first one
 readable. The branch stays, unmerged, and `README.md` lists it under future
 work.
+
+## Post-submission, 23 December 2026
+
+The first changes made after the submission. Everything above this heading was
+decided during the build and is not touched here.
+
+**The forecast files moved from the Vercel Blob store to GitHub Pages. The
+website and both API functions did not move.** The Blob store was suspended
+for exceeding the Hobby plan's limit of 2,000 advanced operations in 30 days.
+That was not an accident of one bad day: a publish wrote 60 blobs, so a daily
+publish spends about 1,800 of the 2,000 in a month, and the limit was always
+going to be reached. Access returns on 9 January 2027.
+
+The alternatives were waiting for 9 January and publishing nothing until
+then; paying for the Pro plan; and moving the files. Waiting is the one thing
+a site whose whole claim is a published track record cannot do — the page
+would have gone on showing a forecast from 20 December and calling it old,
+for three weeks, which is honest and useless. Paying is a real answer and was
+not taken for a project that has to be reproducible by whoever reads it, with
+no account of mine behind it. GitHub Pages has no per-operation limit at all,
+a 1 GB site limit against the 10.4 MB three runs need, a 100 GB a month soft
+bandwidth limit, and the files are already being produced by a GitHub Actions
+job that can deploy them without a token of any kind.
+
+What it costs is written down rather than glossed: Pages serves everything
+with `Cache-Control: max-age=600`, so what is published can be read up to ten
+minutes out of date, where the Blob store's manifest was one minute. SPEC 8.19
+is what that means for a reader and why keeping three runs is what makes it
+safe. **It does not reduce to "no limits": it trades a limit I hit for a
+staleness I can see.**
+
+**The fifteen count files became one `counts.u8`, and the tiles did not.**
+The fifteen are always written together, always read together, and never read
+apart, so they were fifteen writes and fifteen requests for no gain; one file
+is one request and the same bytes. The tiles were left alone for exactly the
+same reasoning run the other way: a tile is read on its own, when a reader
+clicks one square, and bundling the 38 of them would make the first click
+download 3.2 MB to show one square.
+
+**A publisher that cannot read what is published refuses to publish.** This is
+the rule the move turns on, and it is SPEC 8.6's rule carried onto a store
+with no API. On the Blob store, "what is published" came from `list`, which is
+an API call that cannot be stale. GitHub Pages has no `list`: the only way to
+ask is to read `published/index.json` from the site. So a read that fails —
+404, a broken deploy, a renamed repository, a dropped connection — has to be a
+failure and not an empty site, because every deploy replaces the whole site
+and a publisher that believed the site was empty would carry nothing forward
+and destroy every run that was live. The single exception is a `--bootstrap`
+flag for the first publish, passed only by a hand-typed workflow input that
+defaults to false; no schedule and no outside dispatch can set it.
+
+**The cache-busting query on that read does not work, and is kept.** Measured
+on 23 December 2026 against a live Pages site: three query nonces never used
+before all answered `X-Cache: HIT` with the same `Age`, as did a
+`Cache-Control: no-cache` request header. The query string is not part of the
+Pages cache key, exactly as SPEC 8.6 and 11.1 found it is not part of Vercel
+Blob's. It stays because it does defeat a **browser's** own cache, which is a
+different cache, and it is recorded as measured so that nobody reads it as a
+safeguard it is not. The real safeguard is the twenty minutes of spacing
+between scheduled starts (SPEC 8.20) and the three runs kept on the site.
+
+**Keeping a run went from free to expensive, so eight became three.** On Blob
+a kept run was a blob nobody deleted. On Pages a deploy replaces the whole
+site, so a kept run has to be fetched back from the live site and written
+into the staging folder on every publish: 7 MB of download a day at three
+runs. Three is what the three things that need an old run actually need — a
+reader handed a ten-minute-old manifest, a hand check against yesterday's
+published bytes, and the site's own recent history.
+
+**A run that cannot be carried forward is dropped, and the new run is
+published anyway.** A network fault while re-fetching yesterday must not be
+able to stop today's forecast reaching the site. Three attempts with a
+doubling backoff, then the run is dropped by name, its part-written files are
+removed so the deploy never carries half a run, and the index records it under
+`not_carried`. A reader losing one day of history is a smaller harm than a
+reader losing today's forecast, and that judgement is the reason, not an
+implementation detail.
+
+**The daily schedule went from 23 attempts to 4.** GitHub's own schedule asked
+for 23 a day because, during the build, nothing about the day was reliable and
+the cost of an extra attempt was one `list`. With the four cron-job.org
+dispatches that is eight starts a day across the same 12:30 to 19:30 IST
+window, and minute 5 was chosen so that every scheduled start is at least
+twenty minutes from every dispatched one — not for tidiness, but because two
+starts inside ten minutes of each other could both read the index from before
+the first one's deploy and the second would deploy the same forecast again.
+
+**`BlobStore` and `blob.mjs` stay in the repository, unused and still
+tested.** The store comes back on 9 January 2027 and the choice between the
+two is one word, `store` in `config/store.json`, which picks both the class
+that publishes and the address the site and the two functions read. What is
+honestly *not* one word is the workflow: the Node and `npm ci` steps were
+removed, because installing an uploader that is never run spends a minute of
+every run on nothing, and `BLOB_READ_WRITE_TOKEN` was removed from every step,
+because this workflow now has no business being able to write to that store.
+SPEC 8.21 says exactly what to put back.
+
+**`pipeline/publish.py` reads `config/store.json` now, which SPEC 11.5 said it
+never would.** That was true while `list` could find the store without being
+told where it was. It cannot be true of a store with no API: the publisher has
+to know the address to read the index at all. It is the same committed file
+the two functions read, it holds no credential, and the publisher still
+decides nothing from a fetched body except the one file it has no other way to
+read.
+
+**Three tests were already failing before any of this, and still are.** The
+three browser checks that expect "Today" and "Tomorrow" among the day pills
+are driven against a run frozen to 12 November 2026 with the reader's real
+clock, so those two words stopped being true some weeks after the submission.
+It is a fault in the test and not in the page, and it is left alone here
+because fixing it is a change to the display rules of SPEC 11.40 and this work
+is about where files live.

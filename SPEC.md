@@ -7076,3 +7076,416 @@ so it has to be earned by the record rather than printed by default.
 **Section 12, tiers and acceptance tests.** A Tier 2 analysis compares the
 control member against the 50 perturbed members, and the report card is
 published both with 51 members and with 50 (section 2.1).
+
+---
+
+## Post-submission, 23 December 2026: the forecast files move to GitHub Pages
+
+Everything above this line was written during the build and is not touched by
+this section. This is the first change made after the submission, it is dated,
+and it is kept in one place so that the document the application was submitted
+with can still be read as it was.
+
+Its subsections carry **section 8 and section 11 numbers** rather than new
+ones, because that is what they amend: 8.15 to 8.21 are publishing, which is
+all of section 8, and 11.42 is the display side. The code refers to them by
+those numbers.
+
+**What changed, in one sentence:** where the forecast files live. The
+forecast, the checks, the grid, the counts, the tiles, the member integers,
+the verification and the track record are all untouched, and so are the
+website and both `api/` functions, which stay on Vercel.
+
+### 8.15 The fifteen counts files become one `counts.u8`
+
+| | Before | After |
+|---|---|---|
+| Count maps on the store | 15 files, `counts/ge<T>mm_day<d>.u8`, 15,609 bytes each | **1 file, `counts.u8`, 234,135 bytes** |
+| Files a run | 57 run files; 60 writes a publish | **43 run files; 47 files in the deploy** |
+| Requests the map makes for them | 15 | **1** |
+| Bytes on the wire | 14,441 gzipped over 15 responses | the same 15 maps in one response |
+| Order | one file a map, named | **threshold first, then lead day**, stated in the manifest |
+| 255 | outside India | unchanged, in every one of the fifteen maps |
+
+The layout, which `manifest.json` publishes as `counts_bundle` and
+`api/health` passes on as `source.counts_bundle`:
+
+```
+offset = (threshold index * n_days + lead_day - 1) * map_bytes
+```
+
+with `map_bytes` 15,609, `n_days` 5, and the threshold index taken from
+`thresholds_mm`. The manifest also carries `order`, the fifteen old file
+names in that exact sequence, so a reader can look a map up by name instead
+of trusting their own loop. The front end does look it up by name, and stops
+with a message if the name at that position is not the one it expected.
+
+**Why bundle at all.** The Vercel Blob store was suspended on about
+20 December 2026 for exceeding the Hobby plan's limit of 2,000 advanced
+operations in 30 days. A publish wrote 60 blobs, so a daily publish spent
+about 1,800 of those 2,000 in a month on its own, and fifteen of those sixty
+were count maps that are always written together, always read together and
+never read apart. GitHub Pages has no per-operation limit, so the bundle is
+not what fixes the suspension -- the move is. It is kept because one
+request beats fifteen on a phone, and because fifteen pathnames that must
+agree about a mask are fifteen chances to disagree.
+
+**Why not bundle the tiles too.** A tile is fetched when a square is
+clicked, one of 38, median 81 KB. Bundling them would make the first click
+download 3.2 MB to show one square. The 4 degree tiles are unchanged.
+
+**What this breaks.** `handchecks/hc7_published.py` and
+`handchecks/hc8_map_square.py` read `paths.counts` and the fifteen file
+names. They are left exactly as they are: their saved results in
+`handchecks/results/` are the record of a check run against the store of
+12 November 2026, and editing the script would break the correspondence
+between a result and the code that produced it. Re-running either against
+Pages needs the offset arithmetic above; that is noted here rather than
+done, because nothing in this section re-ran them.
+
+### 8.16 `PagesStore`, behind the same `Store` interface
+
+`pipeline/publish.py` still holds every decision and still reaches the
+outside world through `put_many`, `list`, `delete` and `fetch` only.
+`BlobStore` is one implementation of that and `PagesStore` is a second.
+
+| Verb | On Pages |
+|---|---|
+| `put_many` | **writes the file into `site/`.** No network, no token, no operation to spend. A deploy is one artefact of one folder |
+| `list` | the live site's own listing (8.17), plus whatever is already staged: together, exactly the set of pathnames the deploy will serve |
+| `delete` | **nothing to delete.** A deploy replaces the whole site, so a file that is not staged is simply not served afterwards. Each one is still logged by name, and `verify_retention` still asks whether they are gone |
+| `fetch` | **staged first, then the live site.** The read-back of 8.10 runs before anything is deployed, so on Pages it reads the folder that is about to be deployed |
+
+The order of writing is the rule of 8.5, unchanged, in the folder:
+
+| # | Write | What it means |
+|---|---|---|
+| 1 | the 43 run files, then `runs/<run_id>/manifest.json` | staged; nothing is live yet |
+| 2 | `manifest.json` | the file the site will serve as current |
+| 3 | retention, then carrying the kept runs forward (8.18) | — |
+| 4 | the read-back, then `published/<run_id>.json` | — |
+| 5 | `published/index.json` | **last of all.** Its presence, naming this run, is what says the publish finished |
+
+On Pages the order is weaker than it was and stronger at the same time. It is
+weaker because `site/` is not served while it is being built, so nothing a
+reader sees depends on it; it is stronger because the deploy is **atomic** --
+every file of the new run and the new `manifest.json` go live in one step, so
+the "a reader can never meet half a run" promise of 8.5 no longer rests on
+write order at all. The order is kept because the rule is the same rule and a
+test holds it.
+
+**What the read-back now proves, and what it does not.** On Blob it fetched
+43 immutable pathnames from a CDN and compared hashes, which proved a remote
+write had landed byte for byte. On Pages there is nothing remote yet, so it
+reads `site/` and proves the bytes on disk are the bytes that were hashed. It
+catches a short write -- a test bends one byte of `counts.u8` after it is
+staged and the publish fails -- and it does not, and cannot, prove anything
+about the deploy. That is written down rather than left looking like a
+network check.
+
+**`verify_manifest` is unchanged and means something slightly different.**
+`put` and `list` both report the sha256 of the staged bytes, so the ETag
+comparison of 8.10 becomes "did the staged manifest land whole". There is no
+edge to be stale, so `edge_stale` is always false.
+
+**`site/` is emptied before it is filled**, and is in `.gitignore` beside
+`data/`. A file left by a previous attempt would otherwise be deployed with
+this run and would be a file no manifest names.
+
+### 8.17 `published/index.json`: what is published, when there is no `list`
+
+The Blob store had an API, and 8.6 turned on it: `list` is not served by a
+CDN, cannot be stale, and a marker pathname carries its own run id, so what
+is published was read with no fetch at all. **GitHub Pages has no API.** The
+only way to ask it what it is serving is to read a file from it.
+
+So the site carries its own listing. `published/index.json` names every run
+the site holds, each run's marker and each run's files:
+
+```json
+{"schema": "precipitation-forecast/published-index/1",
+ "current": "20261112T00Z",
+ "keep_runs": 3,
+ "runs": [{"run_id": "20261112T00Z",
+           "marker": "published/20261112T00Z.json",
+           "files": ["runs/20261112T00Z/run.json", "..."],
+           "file_bytes": {"runs/20261112T00Z/run.json": 3019},
+           "bytes": 3477319,
+           "published_at_ist": "2026-12-23T19:00:14+05:30"}],
+ "not_carried": []}
+```
+
+`PagesStore.list` turns that into blob records, so **every rule of 8.6 and
+8.7 is reused without being rewritten**: the newest marker still decides, a
+stray pathname under `published/` is still left alone, retention still sorts
+run prefixes as text. The one thing the index adds is the file list, which is
+what makes carrying a run forward possible (8.18).
+
+**The cache-busting query does not work, and is kept anyway.** It is read as
+`published/index.json?cb=<nonce>`. Measured on 23 December 2026 against a
+live GitHub Pages project site with `curl -I`:
+
+| Request | Answer |
+|---|---|
+| `GET` a file | `200`, `Cache-Control: max-age=600`, `Access-Control-Allow-Origin: *`, `X-Cache: HIT`, `Age: 70` |
+| `GET ?cachebust=a7f3k9x2m4`, a nonce never used before | `X-Cache: HIT`, `Age: 84` |
+| `GET ?cachebust=b8g4l0y3n5` | `X-Cache: HIT`, `Age: 85` |
+| `GET ?cachebust=c9h5m1z4o6` | `X-Cache: HIT`, `Age: 85` |
+| `GET` with `Cache-Control: no-cache` | `X-Cache: HIT`, `Age: 85` |
+| `GET` with `If-None-Match: <the ETag>` | `304 Not Modified` |
+| the repository segment in the wrong case | **404.** The owner is case-insensitive; the repository name is not |
+
+Three nonces that had never been requested all came back as cache hits of the
+same age, so **the query string is not part of the cache key** on Pages
+either. This is the same thing 8.6 and 11.1 found and wrote down for the
+Blob store, found the same way, and it is recorded here rather than left as a
+safeguard that looks like one and is not. What it does defeat is a
+**browser's** own cache, which is why it stays.
+
+The consequence is that the index can be up to the ten minutes of
+`max-age=600` out of date. 8.19 is what that costs and 8.20 is why the
+schedule now keeps every start at least twenty minutes from every other.
+
+**A failed read is never "nothing published".** This is the rule the whole
+section turns on, and it is 8.6's rule carried over to a store where there is
+no `list` to trust:
+
+| What happened | Treated as | Exit |
+|---|---|---|
+| the index was read and lists runs | those runs; the newest marker is the published one | 0 |
+| the index could not be read at all -- 404, a broken deploy, a renamed repository, a network fault | **a failure** | **1** |
+| the index was read and is not JSON, or has no `runs` list | **a failure**, and not even `--bootstrap` excuses it: something is published there | **1** |
+| the index could not be read **and `--bootstrap` was passed** | a site that has never published. The newest complete run is published | 0 |
+
+Without that distinction, a Pages site that had stopped answering would look
+exactly like a site nobody had set up, the publisher would believe nothing
+had ever been published, and the next deploy would carry forward nothing and
+destroy every run that was live.
+
+`--bootstrap` exists for one publish: the first one on Pages. It is passed
+only by a hand-typed workflow input that defaults to false (8.20). No
+schedule and no cron-job.org dispatch can set it. A dry run forces it on,
+because a dry run deploys nothing and so can lose nothing.
+
+### 8.18 Retention: the newest three runs, carried forward
+
+`KEEP_RUNS` is still 8 for the Blob store. `KEEP_RUNS_PAGES` is **3**, and
+the store says which it is, so neither number is written into `publish()`.
+
+Three and not eight because keeping a run costs something different now. On
+Blob a kept run was a blob nobody deleted: free. On Pages every deploy
+replaces the whole site, so a kept run has to be **fetched back from the live
+site and written into `site/` again, every publish**. At 3.47 MB a run that
+is about 7 MB of download and 10.4 MB of artefact at three runs, against 27.8
+MB at eight. Three is what the three things that need an old run actually
+need: a reader who was handed a ten-minute-old manifest (8.19), a hand check
+against yesterday's published bytes, and the site's own recent history.
+
+| # | Rule |
+|---|---|
+| 1 | Retention runs after the new manifest is staged, never before. Unchanged |
+| 2 | The run the manifest points at is never dropped. Unchanged |
+| 3 | Run ids sort as text, so the newest three are kept. The number is the store's |
+| 4 | Every dropped file is logged by name and by size, and the totals go into the manifest's `retention` block. Unchanged |
+| 5 | A prefix that is not a valid run id is logged and left alone. Unchanged |
+| 6 | A dropped run loses its marker with the rest of it. Unchanged |
+| 7 | **A kept run that is not this one is re-fetched from the live site, with retries, and re-staged.** New |
+| 8 | **A run that cannot be fetched whole is dropped, its part-written files are removed, the drop is logged and recorded in the index's `not_carried`, and the new run is published anyway.** New |
+
+Rule 8 is a judgement and is written as one: **a reader losing one day of
+history is a smaller harm than a reader losing today's forecast.** A network
+fault during carry-forward must not be able to stop a publish. Three attempts
+with a doubling backoff, then the run is dropped rather than the publish
+failing.
+
+The index the publish writes names only the runs that were actually staged,
+so it never claims a run the deploy does not hold, and the next publish never
+tries to fetch a run from a deploy it was dropped from.
+
+### 8.19 What the ten-minute cache costs a reader
+
+| | Vercel Blob | GitHub Pages |
+|---|---|---|
+| `Cache-Control` on the manifest | `max-age=60`, the documented minimum | **`max-age=600`** |
+| `Cache-Control` on run files | `max-age=2592000` | `max-age=600`, which is the only age Pages has |
+| `Access-Control-Allow-Origin` | `*` | `*`, measured |
+| `Accept-Ranges` | bytes, but a browser preflight answers 405 | bytes. Not used: the map still fetches whole files |
+| `ETag` and `If-None-Match` | 304 | 304, measured |
+| Edge serving India | `bom1` | `centralindia`, `X-Served-By: cache-bom-...`, measured |
+
+So `api/health` can name a run for up to ten minutes after a newer one has
+been deployed, where it was one minute before. Nobody can perceive ten
+minutes in a daily forecast, the run id and the run time in IST are on the
+page either way, and the 36-hour staleness rule is unaffected.
+
+What the ten minutes does need is **the three runs of 8.18**. A reader
+handed the previous `manifest.json` is handed the previous run id, and
+`api/place` may be handed it too; every file that manifest names has to still
+be served, or the reader meets a 404 in the middle of a run that looks
+current. Carrying the kept runs forward is exactly what guarantees it, and a
+test asserts the consequence directly: after a publish, every pathname the
+**previous** index named is still in `site/`.
+
+Run files losing their one-month cache age is a real loss and a small one:
+they are immutable, so a browser that has one keeps it, and the ten minutes
+only governs how long the CDN holds a copy before asking again.
+
+### 8.20 The workflow
+
+| | Before | After |
+|---|---|---|
+| Name, `run-name`, the `source` input | `forecast`, `forecast · <source>` | unchanged, so cron-job.org needs no change |
+| Node 24.22.3, `npm ci` in `scripts/publish` | two steps | **removed.** The uploader is not run |
+| `BLOB_READ_WRITE_TOKEN` | on two steps | **on none.** The string appears once in the file, in a comment saying so |
+| Upload | `python -m pipeline.publish`, 60 blobs | `python -m pipeline.publish`, which stages `site/`, then `actions/upload-pages-artifact@v5.0.1` with `path: site/` and `actions/deploy-pages@v5.0.1` |
+| `permissions` | `contents: read` | `contents: read`, **`pages: write`**, **`id-token: write`** |
+| `environment` | none | **`github-pages`**, with `url` from the deploy step |
+| `concurrency` | group `live`, `cancel-in-progress: false` | unchanged. It already serialises the whole job, which is what stops two deploys racing |
+| `bootstrap` input | — | **new**, boolean, default **false** (8.17) |
+| Schedule | `17,47 6-11 * * *` and `23 12-22 * * *`, 23 attempts | **`5 7,9,11,13 * * *`, 4 attempts** |
+| Steps | 9 | 9 |
+
+The two action tags were confirmed on 23 December 2026 the same way 8.2
+confirmed the other four -- the releases API named each as the latest release,
+and `git ls-remote --tags` returned the tag with its commit:
+
+| Action | Tag | Commit the tag pointed at |
+|---|---|---|
+| `actions/upload-pages-artifact` | v5.0.1 | `184611a949513b20f61dfa428290541c8711cfdf` |
+| `actions/deploy-pages` | v5.0.1 | `368f82528645a54fb793d4d04e342629a3f51346` |
+
+Their inputs were read from each action's own `action.yml` at that tag, not
+from memory: `path` on the uploader, artefact name `github-pages` on both,
+and a `timeout` of 600000 ms on the deploy, which is the ten-minute deploy
+limit.
+
+**The deploy is skipped when nothing was published.** The publish step sets
+`deploy=true` only if `site/manifest.json` exists afterwards, and both Pages
+steps are gated on it. A quiet run therefore stages nothing, deploys nothing,
+and leaves the site that is already live exactly as it is. This matters more
+on Pages than it did on Blob: a deploy of an empty folder would take the
+whole forecast down.
+
+**The schedule: `5 7,9,11,13 * * *`.** Four attempts, 07:05 to 13:05 UTC
+every two hours, which is 12:35 to 18:35 IST.
+
+| | |
+|---|---|
+| Why four and not 23 | 23 attempts a day was written when nothing about the day was reliable. With the four cron-job.org dispatches at 13:15, 14:15, 16:15 and 19:15 IST this is **eight starts a day**, across the 12:30 to 19:30 IST window the 00 UTC run becomes ready in, and all but one of them are quiet |
+| What a quiet run costs now | one read of `published/index.json` and exit 0. On Blob it was one `list` |
+| Why minute 5 | not minute 0 and not minute 30, which GitHub documents as the worst minutes to ask for. And it keeps **every scheduled start at least 20 minutes from every cron-job.org start**, which the ten-minute cache of 8.19 makes necessary: two starts inside ten minutes of each other could both read the index from before the first one's deploy, and the second would republish the same forecast |
+| Coverage | 12:35, 14:35, 16:35, 18:35 IST from GitHub; 13:15, 14:15, 16:15, 19:15 IST from cron-job.org. The window's start is covered at 12:35 and its end at 19:15 |
+
+Republishing the same forecast is wasteful and not wrong -- the same run id
+and the same bytes -- but it is a deploy that did not need to happen, and 20
+minutes of spacing is free.
+
+### 8.21 Switching back
+
+`BlobStore` and `scripts/publish/blob.mjs` stay in the repository, unused and
+still tested: every rule of 8.5 to 8.10 is still held against `FakeStore`,
+and the suspended store comes back on 9 January 2027.
+
+**`store` in `config/store.json` is the setting.** It is `pages` or `blob`,
+it may be overridden by `STORE_KIND` in the environment, and it chooses both
+which class publishes and which of the two addresses in `base_urls` is live.
+`pipeline/publish.py`, `api/health.mjs` and `api/place.mjs` all resolve the
+address the same way, so one word moves all three.
+
+| To switch back | |
+|---|---|
+| 1 | `"store": "blob"` in `config/store.json`, and `base_url` beside it set to the same address as `base_urls.blob`. `base_urls[store]` is what the three readers actually use; `base_url` is that address spelled plainly for anything that only knows that key, and a test holds the two in step so the file cannot tell two stories about where the forecast is |
+| 2 | put `BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}` back on the two steps of 8.8 that talk to the store, and the Node 24.22.3 and `npm ci` steps back before them |
+
+Step 2 is the honest part of this: it is not one setting. The two Node steps
+were removed because a workflow that installs an uploader it never runs
+spends a minute of every run on nothing, and the token was removed because
+this workflow has no business being able to write to that store. The block to
+paste back is the one in 8.8, which is unchanged above.
+
+`pipeline/publish.py` now reads `config/store.json`, which 11.5 said it never
+did. That table row changes: the publisher needs the address because Pages
+has no `list` to find the site with. It is still one file, still committed,
+still no credential, and the publisher still decides nothing from a body it
+fetches except the index it has no other way to read.
+
+### 11.42 What the page and the two functions do differently
+
+Almost nothing, which is the point: the website and both functions stay on
+Vercel and only the address they read changes.
+
+| | Change |
+|---|---|
+| `api/health` | `source.counts_bundle` is new, carrying the manifest's `counts_bundle` block: the file name, the number of maps, the bytes in one map and the order the maps are in. `source.counts_files` stays, as the names in that order. `source.paths.counts_bundle` replaces `source.paths.counts` |
+| `api/place` | nothing but the shared address resolution. It reads the manifest and one tile, neither of which moved |
+| the front end | one `fetch` of `paths.counts_bundle` instead of fifteen, then fifteen `subarray` slices. **The per-map size check is kept**, and three more were added: the manifest's `map_bytes` must equal `n_lat * n_lon`, the whole file must be `15 * map_bytes`, and the name at each position in the published `order` must be the map the page is about to put there. A run with a different shape stops the page with a message instead of colouring the wrong squares |
+| `buildSquares` | unchanged. The fifteen arrive as views into one buffer and are still one byte a square in the same order |
+| the colour scale, the legend, the panel, the pages, the wording | unchanged |
+
+### Tests
+
+`tests/test_publish.py` and `tests/test_api_consistency.py` only. No new test
+file, so the fixed structure of `CLAUDE.md` is unchanged.
+
+| Test | Covers |
+|---|---|
+| the fifteen counts files are one file now, and no `counts/` pathname exists | 8.15 |
+| the bundle is one byte a square with 255 outside India, on all fifteen maps at the published offsets | 8.15, 8.4 |
+| the manifest states the layout: file, maps, map bytes, total, days, thresholds, `not_india`, the rule and the order in full | 8.15 |
+| the order is threshold first then day, and the counts are monotone across the thresholds map by map | 8.15, 4.2 |
+| the bundle is the fifteen maps joined and nothing else, built outside `publish()` | 8.15 |
+| the offset refuses a threshold or a day that is not there | 8.15 |
+| `api/health` names the bundle, and `paths` no longer names `counts` | 8.15, 11.42 |
+| the bundle fetched over HTTP in one request slices into the fifteen maps, with the headers Pages sends | 8.15, 8.19 |
+| the map byte against the panel count, for every India square and all fifteen combinations, through the bundle | 11.24, unchanged in meaning |
+| the mask is identical in all fifteen maps of the bundle | 11.16 |
+| `put_many` writes files into `site/`, makes no request, and no subprocess is started in any Pages test | 8.16 |
+| what is published is read from the index, once, with a nonce, and no body decides anything else | 8.17 |
+| **a failed index read is a failure and never an empty site** | 8.17 |
+| an index that is not JSON, or has no `runs` list, is a failure | 8.17 |
+| a bad index is a failure **even with `--bootstrap`** | 8.17 |
+| `--bootstrap` allows the very first publish, and only `--bootstrap` does | 8.17 |
+| retention keeps the newest three, and the dropped runs are not staged | 8.18 |
+| the kept runs are carried forward byte for byte, and the index names every file of each | 8.18 |
+| an old run that cannot be fetched whole is dropped, retried three times first, its part-files removed, and **the new run is still published** | 8.18 |
+| a kept run the index does not list is dropped and logged | 8.18 |
+| a reader ten minutes behind still finds every file the previous index named | 8.19 |
+| run files, then the manifest, then the marker, then the index last of all | 8.16 |
+| the read-back reads the folder about to be deployed, and notices a bent byte in `counts.u8` | 8.16 |
+| a short write into `site/` fails the publish | 8.16 |
+| `site/` is emptied before it is filled, and `remote-run-id` leaves it alone | 8.16 |
+| `store` chooses the store, an unknown store is a failure, and the address follows the setting | 8.21 |
+| the committed `config/store.json` points at the Pages URL, spelled in the repository's own case | 8.21 |
+| both functions answer through a ten-minute cache and still set their own 60 s | 8.19 |
+
+The suite was **563 tests from 450 test functions in 11 files** before this
+section and is **605 from 485 in 11** after it. Three of the 563 were already
+failing before any of this was written, and still are: the three browser
+checks of 11.40 that expect "Today" and "Tomorrow" among the day pills. The
+run they are driven against is frozen to 12 November 2026 and the reader's
+clock is the real one, so those two words stopped being true some weeks after
+the submission. That is a fault in the test, not in the page, and it is not
+fixed here because fixing it is a change to 11.40 and this section is about
+where files live.
+
+### The dry run, 23 December 2026
+
+`python -m pipeline.publish --dry-run`, against the real run
+`20261112T00Z` built on this laptop on 12 November 2026, on a Pages site that
+does not exist yet:
+
+| | |
+|---|---|
+| `published/index.json` | 404, and `--bootstrap` is forced by `--dry-run`, so it was read as a site that has never published |
+| Files staged | **47** |
+| Bytes staged | **3,486,996** (3.49 MB) |
+| Top-level paths | three: `manifest.json` (1 file, 9,261 bytes), `published/` (2 files, 4,720 bytes), `runs/` (44 files, 3,473,015 bytes) |
+| `counts.u8` | 234,135 bytes, sha256 `22e04a1d2ab3e47e...`, and all fifteen maps **byte for byte identical** to the fifteen files published on 12 November 2026, each at the offset the manifest's rule gives, checked against `data/publish/20261112T00Z/` outside `publish.py` |
+| `published/index.json` | names one run, 44 files: the 43 run files and the immutable copy of the manifest. **Not `manifest.json`**, which is the fault 8.17's guard was written for |
+| Runs carried forward | 0. There is nothing live to carry |
+| Deployed | nothing. No artefact was uploaded and no deploy was requested |
+| Blob calls | **none, proved rather than assumed.** The run was repeated with `subprocess.run` and `BlobStore` both replaced by versions that raise, which are the only two routes to `scripts/publish/blob.mjs`. It finished with exit code 0, 0 subprocesses started and 0 `BlobStore` constructions, and staged the same 47 files |
+
+The 47 are the 43 run files, the immutable copy of the manifest,
+`manifest.json`, the marker and the index. The same run on the Blob store
+wrote 60 blobs.

@@ -1,5 +1,11 @@
 {
-  "base_url": "https://zshhfucqsimhyy61.public.blob.vercel-storage.com",
+  "store": "pages",
+  "base_url": "https://sumedhakar.github.io/Precipitation-Forecast-App",
+  "base_urls": {
+    "pages": "https://sumedhakar.github.io/Precipitation-Forecast-App",
+    "blob": "https://zshhfucqsimhyy61.public.blob.vercel-storage.com"
+  },
   "manifest": "manifest.json",
-  "note": "SPEC 11.5. The public, read-only address of the Blob store. Not a credential: it appears in every URL the website fetches, and nothing can be written through it. The publisher does not read this file; it finds the manifest with list (SPEC 8.6). STORE_BASE_URL in the environment overrides it."
+  "published_index": "published/index.json",
+  "note": "SPEC 11.5 and 8.21. The public, read-only address the forecast files are served from. Not a credential: it appears in every URL the website fetches, and nothing can be written through it. `store` names which publisher writes that address and is the one setting that switches between them; `base_urls` holds both addresses so switching back needs no other edit. Since 23 December 2026 the files live on GitHub Pages, deployed by .github/workflows/forecast.yml; the Vercel Blob store is suspended until 9 January 2027 for exceeding the Hobby limit of 2,000 advanced operations per 30 days. The repository segment of a Pages URL is case-sensitive, measured on 23 December 2026: a wrong case answers 404. STORE_BASE_URL in the environment overrides all of it."
 }

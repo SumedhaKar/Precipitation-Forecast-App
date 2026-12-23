@@ -24,7 +24,11 @@ function storeBase() {
   ];
   for (const candidate of candidates) {
     try {
-      const base = JSON.parse(readFileSync(candidate, 'utf8')).base_url;
+      const file = JSON.parse(readFileSync(candidate, 'utf8'));
+      // SPEC 8.21. `store` names which of the two addresses is live -- GitHub
+      // Pages since 23 December 2026, the Vercel Blob store before it -- so
+      // switching back is one word in one file and nothing here changes.
+      const base = (file.base_urls || {})[file.store] || file.base_url;
       if (base) return base.replace(/\/+$/, '');
     } catch {
       // Try the next one. A missing or unreadable file is reported below.
@@ -144,6 +148,13 @@ export default {
         base_url: base,
         paths: manifest.paths,
         counts_files: manifest.counts_files,
+        // SPEC 8.15. The fifteen count maps are one file now, and this is
+        // where the page is told its name, its size and the order the maps
+        // are in. The page downloads it once and slices it; nothing about
+        // the layout is hardcoded in the browser, so a run that ever
+        // published a different number of days or thresholds would move the
+        // colours correctly or fail loudly rather than paint wrong squares.
+        counts_bundle: manifest.counts_bundle,
         grid: manifest.grid,
       },
       checked_at_ist: istNow(now),
