@@ -22,8 +22,9 @@ rewritten.** Each group of work is a branch — `g3-map`, `g4-report-card`,
 `hc-catchup`, `report-polish`, `dvh-fallback` — merged into `main` with a
 real merge commit that says what it brought, so the five merges in
 `git log --merges` are the five stages of the build and the branches are all
-still there to read. `ux-plain`, the rewritten interface, is the sixth and is
-not merged yet. Nothing is squashed, nothing is rebased onto `main`,
+still there to read. `ux-plain`, the rewritten interface, was the sixth and
+was merged on the last day of the build, in `455a0f5`, whose second parent is
+still the branch's own tip. Nothing is squashed, nothing is rebased onto `main`,
 and `main` has never been force-pushed: the session log and the history have
 to agree, and a rewritten history is a report nobody can check.
 
