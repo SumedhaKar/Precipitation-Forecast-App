@@ -59,4 +59,5 @@ web/                 React + Vite + MapLibre
 results/             frozen verification output
 data/                never committed: raw/, india/ecmwf/, india/nasa/,
                      live/, publish/, logs/done/, logs/failures/
+site/                never committed: the staged GitHub Pages deploy
 ```
