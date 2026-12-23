@@ -7409,6 +7409,68 @@ has no `list` to find the site with. It is still one file, still committed,
 still no credential, and the publisher still decides nothing from a body it
 fetches except the index it has no other way to read.
 
+### 8.22 Building and deploying are two jobs, 24 December 2026
+
+The first real run on Pages, **#190 on 24 December 2026**, did everything
+8.16 says and then could not deploy it:
+
+| | |
+|---|---|
+| What worked | the index was read, the run was built, 47 files were staged into `site/`, and `actions/upload-pages-artifact@v5.0.1` uploaded the `github-pages` artefact, **518 KB** |
+| What failed | `actions/deploy-pages@v5.0.1`, in the same job, with `No artifacts named "github-pages" were found for this workflow run` |
+| Why | the artefact was there. GitHub's artefact **listing** had not caught up with the upload yet, which is `actions/deploy-pages` issue 451: an upload finalised moments earlier in the same job can be invisible to the API call that looks for it |
+
+So the job is split in two, which is what finalising an upload needs:
+
+| Job | What it is |
+|---|---|
+| `build` | every step 8.20 lists up to and including the artefact upload, then the logs. It exposes one **job** output, `deploy`, from `steps.publish.outputs.deploy`, because a step output does not cross a job boundary |
+| `deploy` | `needs: build`, `if: needs.build.outputs.deploy == 'true'`, and one step: `actions/deploy-pages@v5.0.1` |
+
+Three consequences, and the first is the only one that changes behaviour:
+
+1. **`actions: read` is added to `permissions`**, beside `contents: read`,
+   `pages: write` and `id-token: write`. Reading the artefact listing of
+   another job of the same run is an Actions API read, and the job's token
+   does not have it unless it is asked for.
+2. **`environment: github-pages` moves off `build` and onto `deploy` only.**
+   It was on the single job before, so every run claimed the environment --
+   including a quiet run that staged nothing and deployed nothing. Now a
+   quiet run skips the whole deploy job and records no deployment it did not
+   make. This is a repair of 8.20's table as much as a consequence of the
+   split.
+3. **A quiet run is cheaper by one job.** `if` on the job rather than on two
+   steps means nothing starts at all.
+
+**Nothing else moved.** The workflow's name, its `run-name`, both triggers,
+both inputs, the `5 7,9,11,13 * * *` schedule of 8.20, the `live` concurrency
+group and every step's own body are unchanged, so cron-job.org still needs to
+know nothing about any of this. Nothing in `pipeline/` changed, and nothing
+about what is published changed: the build job still makes every decision and
+still stages `site/`, and the deploy job only hands over the artefact that job
+made.
+
+**Tested, in `tests/test_publish.py`.** The fault was invisible until a real
+run, and putting the two back in one job is a one-line edit, so the shape is
+held rather than remembered:
+
+| Test | What it holds |
+|---|---|
+| the deploy is a job of its own | two jobs named `build` and `deploy`; the upload is in `build` and not in `deploy`; the deploy is in `deploy` and **not in `build`**; `needs`, the `if` and the job output are as above; `environment` is the deploy job's and appears nowhere else; and every publishing step is still the build job's |
+| four permissions and no write token | the `permissions` block is exactly those four, and `BLOB_READ_WRITE_TOKEN` appears only on comment lines, with no `secrets.` anywhere in the file |
+| the split left the trigger alone | the name, the `run-name` expression, the cron, the concurrency group and both inputs, `bootstrap` still defaulting to false |
+
+The file is read as text rather than with a YAML parser: `pyyaml` is not one
+of this project's requirements and adding a dependency to assert one file is
+the wrong trade. Both halves were shown to bite on 24 December 2026 -- putting
+the deploy step back into the build job failed the first, and removing
+`actions: read` failed the second.
+
+**What is still unproven.** That this fixes it. Issue 451 is a race, run #190
+is one observation of it, and the only thing that can confirm the split is a
+real deploy. Nothing here claims more than that the two are now two jobs for
+the reason GitHub's own issue gives.
+
 ### 11.42 What the page and the two functions do differently
 
 Almost nothing, which is the point: the website and both functions stay on
@@ -7459,7 +7521,7 @@ file, so the fixed structure of `CLAUDE.md` is unchanged.
 | both functions answer through a ten-minute cache and still set their own 60 s | 8.19 |
 
 The suite was **563 tests from 450 test functions in 11 files** before this
-section and is **605 from 485 in 11** after it, all 605 passing.
+section and is **608 from 488 in 11** after it, all 608 passing.
 
 Three of the 563 were failing before any of this was written, for a reason
 that has nothing to do with where files live, and are fixed below.

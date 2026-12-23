@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -1608,3 +1609,111 @@ def test_the_plain_base_url_mirrors_the_store_that_is_live():
     file = json.loads(cfg.STORE_CONFIG.read_text(encoding="utf-8"))
     assert file["base_url"] == file["base_urls"][file["store"]]
     assert set(file["base_urls"]) == {"pages", "blob"}
+
+
+# --------------------------------------------- the workflow itself, SPEC 8.22
+
+WORKFLOW = cfg.ROOT / ".github" / "workflows" / "forecast.yml"
+
+
+def workflow_jobs() -> dict[str, str]:
+    """`forecast.yml` split into its jobs, as text, with comments dropped.
+
+    Read as text rather than with a YAML parser because `pyyaml` is not one
+    of this project's requirements and adding a dependency to assert one file
+    is the wrong trade. The slicing is on the two-space job headers, which is
+    the one structural fact it needs, and comment lines are dropped so that a
+    job's prose about another job cannot answer for it.
+    """
+    body = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+    jobs: dict[str, list[str]] = {}
+    name = None
+    for line in body.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        found = re.fullmatch(r"  ([a-z][a-z0-9_-]*):", line)
+        if found:
+            name = found.group(1)
+            jobs[name] = []
+        elif name is not None:
+            jobs[name].append(line)
+    return {job: "\n".join(lines) for job, lines in jobs.items()}
+
+
+def test_the_workflow_deploys_in_a_job_of_its_own():
+    """SPEC 8.22. The fault run #190 found, and the shape that prevents it.
+
+    Run #190, 24 December 2026, built and staged the run correctly and
+    uploaded the 518 KB github-pages artefact, and then
+    `actions/deploy-pages` failed in the same job with "No artifacts named
+    "github-pages" were found for this workflow run". The artefact existed;
+    GitHub's artefact listing had not caught up with it. A job boundary
+    finalises the upload, so the two are two jobs -- and a one-line edit is
+    all it would take to put them back together, which is what this holds.
+    """
+    jobs = workflow_jobs()
+    assert list(jobs) == ["build", "deploy"], list(jobs)
+
+    # The whole of it: the upload and the deploy are never in one job.
+    assert "actions/upload-pages-artifact@" in jobs["build"]
+    assert "actions/deploy-pages@" not in jobs["build"]
+    assert "actions/deploy-pages@" in jobs["deploy"]
+    assert "actions/upload-pages-artifact@" not in jobs["deploy"]
+
+    # The deploy job runs only when something was staged, and learns that
+    # from a **job** output: a step output does not cross a job boundary.
+    assert "needs: build" in jobs["deploy"]
+    assert "if: needs.build.outputs.deploy == 'true'" in jobs["deploy"]
+    assert "deploy: ${{ steps.publish.outputs.deploy }}" in jobs["build"]
+
+    # The environment is the deploy job's and nowhere else, so a quiet run
+    # records no deployment it never made.
+    assert "name: github-pages" in jobs["deploy"]
+    assert "environment:" in jobs["deploy"]
+    assert "environment:" not in jobs["build"]
+    assert "github-pages" not in jobs["build"]
+
+    # Deciding what to publish is still entirely the build job's.
+    for step in ("python -m pipeline.publish remote-run-id",
+                 "python -m pipeline.run_live --published",
+                 "python -m pipeline.publish ${BOOTSTRAP}"):
+        assert step in jobs["build"], step
+        assert step not in jobs["deploy"], step
+
+
+def test_the_workflow_asks_for_four_permissions_and_no_write_token():
+    """SPEC 8.20 and 8.22. `actions: read` is what the split needs.
+
+    Reading the artefact listing of another job in the same run is an Actions
+    API read, which the default token does not have unless it is asked for.
+    """
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("\npermissions:\n", 1)[1].split("\n\n", 1)[0]
+    asked = dict(
+        line.split("#", 1)[0].strip().split(": ", 1)
+        for line in block.splitlines() if line.strip())
+    assert asked == {
+        "contents": "read",     # nothing is written back to the repository
+        "actions": "read",      # the artefact listing, for the deploy job
+        "pages": "write",       # the deploy itself
+        "id-token": "write",    # the OIDC token deploy-pages authenticates with
+    }, asked
+
+    # SPEC 8.20: no step of this workflow can write to the Blob store. The
+    # name appears in prose, saying exactly that, and on no step.
+    for line in text.splitlines():
+        if "BLOB_READ_WRITE_TOKEN" in line:
+            assert line.strip().startswith("#"), line
+    assert "secrets." not in text
+
+
+def test_the_split_left_the_trigger_alone():
+    """SPEC 8.22. cron-job.org must not need to know any of this happened."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "\nname: forecast\n" in text
+    assert "forecast · ${{ github.event_name == 'schedule'" in text
+    assert "|| inputs.source || 'manual' }}" in text
+    assert "- cron: '5 7,9,11,13 * * *'" in text      # SPEC 8.20, 4 a day
+    assert "  group: live\n  cancel-in-progress: false" in text
+    for want in ("      source:", "      bootstrap:", "        default: false"):
+        assert want in text, want

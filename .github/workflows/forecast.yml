@@ -15,6 +15,10 @@
 # against the day the Blob store is switched back on (SPEC 8.21).
 #
 # The website and both API functions are untouched and stay on Vercel.
+#
+# Amended 24 December 2026 (SPEC 8.22): building and deploying are two jobs,
+# because actions/deploy-pages cannot see an artefact uploaded moments
+# earlier in the same job.
 name: forecast
 
 # What started this run, in the list of runs. GitHub's own schedule is one
@@ -86,20 +90,23 @@ concurrency:
 
 permissions:
   contents: read      # the workflow writes nothing back to the repository
+  actions: read       # SPEC 8.22: deploy reads this run's artefact listing
   pages: write        # deploy the forecast files to GitHub Pages
   id-token: write     # actions/deploy-pages authenticates with an OIDC token
 
 jobs:
-  live:
+  # SPEC 8.22, 24 December 2026. Build and deploy are two jobs because run
+  # #190 proved they cannot be one. Everything up to and including the
+  # artefact upload is here; deploying it is the job below.
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
-    # Required by actions/deploy-pages. The URL it reports is the forecast
-    # file store, not the website: the website is the Vercel deployment and
-    # has not moved.
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    outputs:
+      # Whether anything was staged, so the deploy job knows whether there is
+      # anything to deploy. A step output does not cross a job boundary; a
+      # job output does.
+      deploy: ${{ steps.publish.outputs.deploy }}
 
     steps:
       - name: Checkout
@@ -160,11 +167,6 @@ jobs:
         with:
           path: site/
 
-      - name: Deploy to GitHub Pages
-        id: deploy
-        if: steps.publish.outputs.deploy == 'true'
-        uses: actions/deploy-pages@v5.0.1
-
       - name: Keep the logs, whatever happened
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -178,3 +180,42 @@ jobs:
             site/published/index.json
           if-no-files-found: ignore
           retention-days: 14
+
+  # SPEC 8.22. Deploying is its own job, and the reason is a measured one.
+  #
+  # Run #190 on 24 December 2026 built and staged the run correctly and
+  # uploaded the github-pages artefact, 518 KB, and then
+  # actions/deploy-pages@v5.0.1 failed in the same job with 'No artifacts
+  # named "github-pages" were found for this workflow run'. The artefact was
+  # there; GitHub's artefact listing had not caught up with it yet
+  # (actions/deploy-pages issue 451). A job boundary is the fix: the upload
+  # is finalised before the next job starts.
+  #
+  # Nothing about what is published changed. The build job still decides
+  # everything and still stages site/; this job only hands the artefact that
+  # job made to Pages.
+  deploy:
+    needs: build
+
+    # Nothing was staged, so there is nothing to deploy and the site that is
+    # already live stays exactly as it is. The whole job is skipped, which is
+    # also why `environment` moved here: a quiet run no longer records a
+    # deployment it did not make.
+    if: needs.build.outputs.deploy == 'true'
+
+    runs-on: ubuntu-24.04
+    # actions/deploy-pages gives up after its own 10 minutes by default
+    # (SPEC 8.20); this is that plus room to start.
+    timeout-minutes: 15
+
+    # Required by actions/deploy-pages. The URL it reports is where the
+    # forecast files are served from, not the website: the website is the
+    # Vercel deployment and has not moved.
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v5.0.1

@@ -196,6 +196,35 @@ the two functions read, it holds no credential, and the publisher still
 decides nothing from a fetched body except the one file it has no other way to
 read.
 
+**Building and deploying are two jobs, since 24 December 2026, because the
+first real run proved they cannot be one.** Run #190 staged the forecast
+correctly and uploaded the 518 KB artefact, and then `actions/deploy-pages`
+failed in the same job saying no artefact of that name existed. It did exist:
+GitHub's artefact listing had not caught up with an upload finalised moments
+earlier in the same job, which is that action's own issue 451. A job boundary
+is what finalises an upload, so there is one.
+
+Two things came with the split and one of them is a repair rather than a
+consequence. `actions: read` had to be added, because reading another job's
+artefact listing is an Actions API read the job token does not get unless it
+is asked for. And `environment: github-pages` moved onto the deploy job
+alone -- it was on the single job before, so **every** run claimed the
+environment, including a quiet run that staged nothing and deployed nothing,
+and the deployment record said something had happened when nothing had. That
+was wrong before this bug and would have stayed wrong without it.
+
+The workflow's name, its run title, both triggers, both inputs, the schedule
+and the concurrency group are untouched, so cron-job.org needs to know
+nothing about any of it, and nothing in `pipeline/` moved.
+
+The shape is now held by three tests rather than remembered, because putting
+the two steps back in one job is a one-line edit and the fault was invisible
+until a real run: the deploy must not be in the build job, the four
+permissions must be exactly those four, and the trigger must be unchanged.
+Both halves were made to fail before being believed. **What is still
+unproven is that this fixes it** -- issue 451 is a race and run #190 is one
+observation of it, so only a real deploy can confirm the split.
+
 **Three tests were failing before any of this, and are fixed rather than
 deleted.** The three browser checks of the day pills ended with `assert
 "Today" in tops and "Tomorrow" in tops`, which is true only for a reader whose
